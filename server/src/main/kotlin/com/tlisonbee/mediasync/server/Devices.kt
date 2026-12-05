@@ -89,12 +89,40 @@ fun Repository.authenticate(token: String, userAgent: String? = null): Device? {
 
 fun Repository.device(id: String): Device? = db.read { db.one("SELECT * FROM device WHERE id = ?", id) { it.toDevice() } }
 
-fun Repository.devices(): List<Device> = db.read { db.query("SELECT * FROM device ORDER BY revoked_at IS NOT NULL, created_at") { it.toDevice() } }
+/** Every device but the removed ones. */
+fun Repository.devices(): List<Device> =
+    db.read { db.query("SELECT * FROM device WHERE removed_at IS NULL ORDER BY revoked_at IS NOT NULL, created_at") { it.toDevice() } }
 
 fun Repository.revoke(id: String) {
     db.tx {
         if (db.exec("UPDATE device SET revoked_at = ?, token_hash = NULL WHERE id = ? AND kind != 'web'", clock(), id) == 0) {
             notFound("no device $id")
+        }
+    }
+}
+
+/**
+ * Removes a revoked device for good: its picks and settings go, and so does the device, unless
+ * history names it (revisions it wrote, files it brought in, issues it raised). Then a bare row
+ * stays, never listed, so the history still says who did what.
+ */
+fun Repository.remove(id: String) {
+    db.tx {
+        val device = db.one("SELECT * FROM device WHERE id = ? AND removed_at IS NULL", id) { it.toDevice() } ?: notFound("no device $id")
+        if (device.kind == DeviceKind.WEB) badRequest("the web UI isn't a device that can be removed")
+        if (device.revokedAt == null) badRequest("revoke ${device.name} before removing it")
+        db.exec("DELETE FROM pick WHERE device_id = ?", id)
+        db.exec("DELETE FROM pick_folder WHERE device_id = ?", id)
+        val named = listOf("revision", "asset_import", "issue").any { table ->
+            db.one("SELECT 1 FROM $table WHERE device_id = ? LIMIT 1", id) { true } != null
+        }
+        if (named) {
+            db.exec(
+                "UPDATE device SET removed_at = ?, subscription = ?, web_grant = NULL WHERE id = ?",
+                clock(), ApiJson.encodeToString(Subscription.serializer(), Subscription()), id,
+            )
+        } else {
+            db.exec("DELETE FROM device WHERE id = ?", id)
         }
     }
 }
@@ -129,6 +157,7 @@ private fun ResultSet.toDevice() = Device(
     revokedAt = longOrNull("revoked_at"),
     webGrant = getString("web_grant"),
     clientVersion = getString("client_version"),
+    removedAt = longOrNull("removed_at"),
 )
 
 /**
