@@ -80,6 +80,51 @@ class ReviewTest {
         assertEquals(setOf("games/Super NES/Chrono Trigger (USA)/Chrono Trigger (USA).sfc", "games/PS1/BIOS/SCPH1001.BIN"), filed, "a BIOS isn't filed as a game")
     }
 
+    /** A device paired again: a new device with an empty index, over the files it already has. */
+    private fun TestWorld.pairedAgain(old: TestClient, name: String): TestClient {
+        val again = client(name)
+        Files.walk(old.music).use { s -> s.filter { Files.isRegularFile(it) }.toList() }.forEach { file ->
+            val target = again.music.resolve(old.music.relativize(file).toString())
+            Files.createDirectories(target.parent)
+            Files.copy(file, target)
+        }
+        return again
+    }
+
+    @Test
+    fun filesAlreadyHereAreLinkedAfterPairingAgain() = TestWorld().use { world ->
+        val (desktop, laptop) = world.twoPcs()
+        val again = world.pairedAgain(laptop, "Laptop again")
+        // Meanwhile a track was retagged on the server, and a file here is new.
+        Fixtures.retag(desktop.file("Radiohead/OK Computer/01 Airbag.flac"), mapOf(FieldKey.TITLE to "Airbag (Remastered)"))
+        desktop.sync()
+        Fixtures.track(again.file("new/x.flac"), Fixtures.album("Muse", "Absolution", "Hysteria").single(), variant = 7)
+        val head = world.repo.head()
+
+        val review = again.engine.check()
+        val incoming = review.incoming.flatMap { it.items }
+        assertEquals(listOf("Radiohead/OK Computer/01 Airbag.flac"), incoming.map { it.path }, "not every file as new")
+        assertTrue("title: Airbag → Airbag (Remastered)" in incoming.single().detail, incoming.single().detail)
+        assertEquals(listOf("new/x.flac"), review.outgoing.flatMap { it.items }.map { it.path })
+
+        again.engine.apply(review.acceptAll())
+        assertEquals(listOf("Airbag (Remastered)"), title(again, "Radiohead/OK Computer/01 Airbag (Remastered).flac"))
+        assertEquals(head + 1, world.repo.head(), "only the new file was pushed")
+        assertTrue(again.engine.check().isEmpty)
+    }
+
+    @Test
+    fun aSyncAfterPairingAgainNeitherPushesNorDownloads() = TestWorld().use { world ->
+        val (_, laptop) = world.twoPcs()
+        val again = world.pairedAgain(laptop, "Laptop again")
+        val head = world.repo.head()
+        val report = again.sync()
+        assertEquals(0, report.pushed)
+        assertEquals(0, report.downloadedFiles)
+        assertEquals(head, world.repo.head())
+        assertTrue(again.engine.check().isEmpty)
+    }
+
     @Test
     fun localChangesWaitAndCanBeUndone() = TestWorld().use { world ->
         val (_, laptop) = world.twoPcs()
