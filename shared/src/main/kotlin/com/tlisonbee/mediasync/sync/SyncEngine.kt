@@ -109,6 +109,9 @@ class SyncEngine(
     /** Files this sync wrote, moved or deleted, both old and new paths. */
     private val touched = LinkedHashSet<Path>()
 
+    /** Local files no asset is linked to, by media: where [link] looks. Read again after each scan. */
+    private var unlinked: MutableMap<String, MutableList<Row>>? = null
+
     fun sync(allowDeletes: Boolean = false): SyncReport {
         val report = SyncReport()
         touched.clear()
@@ -229,7 +232,7 @@ class SyncEngine(
 
     private fun stage(asset: AssetDto, revisions: MutableMap<Long, RevisionInfo?>) {
         val folder = config.folderFor(asset.path)
-        val row = index.byAsset(asset.assetId).firstOrNull { it.ignored == null }
+        val row = index.byAsset(asset.assetId).firstOrNull { it.ignored == null } ?: folder?.let { link(it, asset) }
         if (folder == null || (row != null && row.base?.rev == asset.rev && !row.missing) || (row == null && asset.deleted)) {
             index.deleteRemote(asset.assetId)
             return
@@ -248,6 +251,56 @@ class SyncEngine(
                 ?.let { RevisionInfo(it.rev, it.deviceName, it.createdAt, it.message) }
         }
         index.putRemote(RemoteChange(asset.assetId, asset.rev, asset, info))
+    }
+
+    /**
+     * A file here that is already [asset] though the index doesn't know it as that asset: after
+     * pairing again, the index starts empty, and every file would otherwise be offered as new both
+     * ways. It's linked to the asset instead: the file with its media where the asset puts it, or
+     * else (a track renamed on the server meanwhile) the one track in the folder with its audio.
+     * A file whose place, tags or cover differ from the server's is based on what it holds, so the
+     * server's version still comes in as a change and is written into it. Returns the linked row.
+     */
+    private fun link(folder: FolderConfig, asset: AssetDto): Row? {
+        if (asset.deleted) return null
+        val byMedia = unlinked ?: index.all().filter { it.assetId == null && it.ignored == null && !it.missing }
+            .groupByTo(HashMap()) { it.media }.also { unlinked = it }
+        fun at(row: Row) = samePath(folder, LocalFiles.localPath(folder, asset.path, row.extension), row.file)
+        val candidates = asset.renditions.flatMap { byMedia[it.mediaHash].orEmpty() }.filter { it.prefix == folder.prefix }
+        val found = candidates.firstOrNull(::at)
+            ?: candidates.singleOrNull()?.takeIf { asset.kind == AssetKind.AUDIO && it.kind == AssetKind.AUDIO }
+            ?: return null
+        byMedia[found.media]?.remove(found)
+        // Still unlinked: a push since the scan may have given it an asset.
+        val row = index.get(found.file)?.takeIf { it.assetId == null && it.ignored == null && !it.missing && it.media == found.media } ?: return null
+        val cover = LocalFiles.coverOf(asset)
+        val audio = asset.kind == AssetKind.AUDIO && row.kind == AssetKind.AUDIO
+        val holds = at(row) && (!audio || (LocalFiles.writable(row.tags) == LocalFiles.writable(asset.tags) && row.cover == cover?.blob))
+        val base = when {
+            holds -> asset
+            audio -> asset.copy(
+                rev = 0,
+                path = LocalFiles.repoPath(folder, row.file),
+                tags = asset.tags.filterKeys { it !in AudioTags.FIELDS } + LocalFiles.writable(row.tags),
+                pictures = asset.pictures.filter { it.type != TagPolicy.FRONT_COVER } +
+                    listOfNotNull(row.cover?.let { PictureRef(TagPolicy.FRONT_COVER, it, row.coverMime ?: "image/jpeg") }),
+            )
+            else -> asset.copy(rev = 0, path = LocalFiles.repoPath(folder, row.file))
+        }
+        val linked = row.synced(asset).copy(base = base)
+        index.put(linked)
+        return linked
+    }
+
+    /** Links files to server changes that wait as new files though the file is here (see [link]). */
+    private fun linkStaged() {
+        for (change in index.remote()) {
+            val asset = change.asset ?: continue
+            if (index.byAsset(change.assetId).any { it.ignored == null }) continue
+            val folder = config.folderFor(asset.path) ?: continue
+            val row = link(folder, asset) ?: continue
+            if (row.base?.rev == asset.rev) index.deleteRemote(change.assetId)
+        }
     }
 
     private fun sameOnDisk(folder: FolderConfig, old: AssetDto, new: AssetDto) =
@@ -373,6 +426,8 @@ class SyncEngine(
             }
         }
         settleMisplaced(report, reviewing)
+        unlinked = null
+        linkStaged()
     }
 
     /**
@@ -543,7 +598,7 @@ class SyncEngine(
 
     private fun applyRemote(asset: AssetDto, report: SyncReport, removals: MutableMap<String, Row>) {
         val folder = config.folderFor(asset.path) ?: return
-        val row = index.byAsset(asset.assetId).firstOrNull { it.ignored == null }
+        val row = index.byAsset(asset.assetId).firstOrNull { it.ignored == null } ?: link(folder, asset)
         if (row != null && row.base?.rev == asset.rev && !row.missing) return
         // A file with local changes keeps them; the push merges both sides on the server.
         if (row != null && row.changed && folder.mode != SyncMode.RECEIVE_ONLY) return
