@@ -799,8 +799,8 @@ private fun HTML.devicesPage(devices: List<Device>, pairing: Pairing?, head: Lon
                         button(classes = "danger") { +"Revoke" }
                     }
                 } else {
+                    p("muted") { +"Removing it takes it off this list for good. The history still shows what it changed." }
                     form(action = "/devices/${d.id}/remove", method = FormMethod.post, classes = "delete") {
-                        span("muted") { +"Removing it takes it off this list for good. The history still shows what it changed." }
                         button(classes = "danger") { +"Remove" }
                     }
                 }
