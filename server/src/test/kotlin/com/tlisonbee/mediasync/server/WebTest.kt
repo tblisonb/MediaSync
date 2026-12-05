@@ -252,6 +252,29 @@ class WebTest {
     }
 
     @Test
+    fun revokedDevicesCanBeRemoved() = withServer {
+        val web = loggedIn()
+        val idle = pair("Old laptop")
+        val phone = pair("Old phone").apply { subscribeMusic() }
+        phone.add(TestDevice.fakeFile("a.flac"), track("Airbag", 1))
+        val rev = repo.head()
+        assertEquals(HttpStatusCode.BadRequest, web.submitForm("/devices/${phone.id}/remove", parameters { }).status, "revoke first")
+
+        for (device in listOf(idle, phone)) {
+            web.submitForm("/devices/${device.id}/revoke", parameters { })
+            assertTrue("/devices/${device.id}/remove" in web.get("/devices").bodyAsText())
+            web.submitForm("/devices/${device.id}/remove", parameters { })
+        }
+        val list = web.get("/devices").bodyAsText()
+        assertFalse("Old laptop" in list)
+        assertFalse("Old phone" in list)
+        assertEquals(null, repo.device(idle.id), "nothing names it: gone")
+        assertTrue(repo.device(phone.id)!!.removedAt != null, "its revision names it: kept, unlisted")
+        assertTrue("Old phone" in web.get("/revisions/$rev").bodyAsText(), "history still says who")
+        assertEquals(HttpStatusCode.NotFound, web.submitForm("/devices/${phone.id}/remove", parameters { }).status)
+    }
+
+    @Test
     fun settingsChangeTheTagPolicy() = withServer {
         val web = loggedIn()
         web.submitForm("/settings", parameters {

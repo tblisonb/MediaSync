@@ -93,6 +93,8 @@ data class Device(
     val webGrant: String? = null,
     /** The app version it last synced with; null before server 1.4.0 heard from it. */
     val clientVersion: String? = null,
+    /** Removed after being revoked: kept only so history still names it, and never listed. */
+    val removedAt: Long? = null,
 )
 
 data class MediaRow(val mediaHash: String, val baseBlob: String, val format: String, val size: Long, val durationMs: Long?)

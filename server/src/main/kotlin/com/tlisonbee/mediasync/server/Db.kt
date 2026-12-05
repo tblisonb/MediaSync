@@ -155,6 +155,10 @@ class Db(path: Path) : AutoCloseable {
             // The app version a device last synced with, from its User-Agent ("MediaSync-android/1.2.0").
             exec("ALTER TABLE device ADD COLUMN client_version TEXT")
         }
+        if ("removed_at" !in deviceColumns) {
+            // A revoked device removed from the list, whose row stays because history names it (Devices.kt).
+            exec("ALTER TABLE device ADD COLUMN removed_at INTEGER")
+        }
     }
 }
 

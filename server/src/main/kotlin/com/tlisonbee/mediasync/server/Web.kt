@@ -227,6 +227,10 @@ fun Route.webRoutes(repo: Repository) {
             io { repo.revoke(call.parameters["id"]!!) }
             call.respondRedirect("/devices")
         }
+        post("/devices/{id}/remove") {
+            io { repo.remove(call.parameters["id"]!!) }
+            call.respondRedirect("/devices")
+        }
         post("/devices/{id}/web-access/revoke") {
             io { repo.disallowWeb(call.parameters["id"]!!) }
             call.respondRedirect("/devices")
@@ -793,6 +797,11 @@ private fun HTML.devicesPage(devices: List<Device>, pairing: Pairing?, head: Lon
                     }
                     form(action = "/devices/${d.id}/revoke", method = FormMethod.post, classes = "delete") {
                         button(classes = "danger") { +"Revoke" }
+                    }
+                } else {
+                    form(action = "/devices/${d.id}/remove", method = FormMethod.post, classes = "delete") {
+                        span("muted") { +"Removing it takes it off this list for good. The history still shows what it changed." }
+                        button(classes = "danger") { +"Remove" }
                     }
                 }
             }
