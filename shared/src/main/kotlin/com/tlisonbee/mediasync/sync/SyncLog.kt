@@ -51,17 +51,23 @@ class SyncLog(val file: Path, private val maxBytes: Long = 512 * 1024, private v
     fun note(message: String) = write(line(message))
 
     /** The log, oldest first, the older file included. */
-    fun read(): String = listOf(old, file).filter { Files.exists(it) }.joinToString("") { Files.readString(it, UTF_8) }
+    // Files.readString and writeString aren't on Android (NoSuchMethodError), though its docs list
+    // them: bytes work everywhere.
+    fun read(): String = listOf(old, file).filter { Files.exists(it) }.joinToString("") { String(Files.readAllBytes(it), UTF_8) }
 
     @Synchronized
     private fun write(text: String) {
-        runCatching {
+        try {
             Files.createDirectories(file.parent)
             if (Files.exists(file) && Files.size(file) > maxBytes) {
                 Files.deleteIfExists(old)
                 Files.move(file, old)
             }
-            Files.writeString(file, text, UTF_8, CREATE, APPEND)
+            Files.write(file, text.toByteArray(UTF_8), CREATE, APPEND)
+        } catch (e: Throwable) {
+            // Logging must never stop a sync, but a log that silently stays empty helps nobody:
+            // standard error reaches logcat on Android and the journal on the desktop.
+            System.err.println("MediaSync couldn't write its sync log $file: $e")
         }
     }
 
