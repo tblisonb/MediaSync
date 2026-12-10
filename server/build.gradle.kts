@@ -4,7 +4,7 @@ plugins {
     application
 }
 
-version = "1.8.1"
+version = "1.8.2"
 
 // The version names the release tarball, not the jar: install.sh checks lib/server.jar.
 tasks.jar {

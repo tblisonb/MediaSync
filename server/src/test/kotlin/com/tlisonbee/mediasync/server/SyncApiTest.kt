@@ -91,6 +91,19 @@ class SyncApiTest {
     }
 
     @Test
+    fun aBlobStoredWithoutMediaGetsItWhenSentAsAFile() = withServer {
+        val device = pair("Phone")
+        val file = TestDevice.fakeFile("Front.jpeg")
+        device.upload(file)
+        // As cover art from an early server was: the blob, and no media for it.
+        repo.db.tx { repo.db.exec("DELETE FROM media WHERE base_blob = ?", file.blobHash) }
+
+        val again = device.post("/uploads", UploadRequest(file.blobHash, file.bytes.size.toLong(), file.name)).body<UploadResponse>()
+        assertTrue(again.done, "nothing to send")
+        assertEquals(file.mediaHash, again.media?.mediaHash)
+    }
+
+    @Test
     fun uploadsResumeAndCheckTheHash() = withServer {
         val device = pair("Desktop")
         val file = TestDevice.fakeFile("song.flac")
