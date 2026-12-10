@@ -7,6 +7,7 @@ import android.content.Context
 import com.tlisonbee.mediasync.data.AppIndex
 import com.tlisonbee.mediasync.data.Settings
 import com.tlisonbee.mediasync.sync.ClientInfo
+import com.tlisonbee.mediasync.sync.SyncLog
 import com.tlisonbee.mediasync.sync.SyncScheduler
 import com.tlisonbee.mediasync.tags.AudioTags
 
@@ -16,6 +17,9 @@ class MediaSyncApp : Application() {
 
     /** The local index, one per process; WorkManager runs the sync in this process too. */
     val index: AppIndex by lazy { AppIndex(this) }
+
+    /** What each sync did and why anything failed, for the Sync log screen and for sharing. */
+    val syncLog: SyncLog by lazy { SyncLog(filesDir.toPath().resolve("sync.log")) }
 
     override fun onCreate() {
         super.onCreate()

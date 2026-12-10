@@ -40,6 +40,14 @@ FormCard.FormCard {
                 color: Kirigami.Theme.negativeTextColor
                 text: card.group.conflicts + " changed on both sides"
             }
+            QQC2.Label {
+                Layout.fillWidth: true
+                visible: card.group.failed > 0
+                color: Kirigami.Theme.negativeTextColor
+                wrapMode: Text.Wrap
+                text: card.group.failed + " didn't go through last time: " + card.group.failure +
+                    (card.group.failed > 1 ? " (and others; see the files)" : "")
+            }
             Flow {
                 Layout.fillWidth: true
                 spacing: Kirigami.Units.smallSpacing
@@ -84,8 +92,9 @@ FormCard.FormCard {
                     QQC2.Label {
                         Layout.fillWidth: true
                         Layout.bottomMargin: Kirigami.Units.smallSpacing
-                        text: modelData.detail + (modelData.conflict ? " · changed on both sides" : "")
-                        color: modelData.conflict ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
+                        text: modelData.detail + (modelData.conflict ? " · changed on both sides" : "") +
+                            (modelData.failure ? "\nDidn't go through: " + modelData.failure : "")
+                        color: modelData.conflict || modelData.failure ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
                         font: Kirigami.Theme.smallFont
                         wrapMode: Text.Wrap
                     }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Card
@@ -268,11 +269,14 @@ private fun StatusScreen(state: UiState, viewModel: MainViewModel, openLibrary: 
         }
     }
 
+    var showLog by remember { mutableStateOf(false) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         // With review on, syncing everything at once would skip the asking.
         if (!state.review.enabled) Button(onClick = { viewModel.syncNow() }, enabled = !state.busy) { Text("Sync now") }
         OutlinedButton(onClick = openLibrary) { Text("Open the library") }
+        TextButton(onClick = { showLog = true }) { Text("Sync log") }
     }
+    if (showLog) SyncLogDialog(viewModel.syncLog()) { showLog = false }
     Text(
         "The resolve queue, history, undo and tag editing are in the Library tab.",
         style = MaterialTheme.typography.bodySmall,
@@ -344,6 +348,15 @@ private fun ReviewGroupCard(group: ReviewGroup, busy: Boolean, applying: String?
                     .joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
             )
+            val failed = group.failed
+            if (failed.isNotEmpty()) {
+                Text(
+                    "${failed.size} of these didn't go through last time: ${failed.first().failure}" +
+                        if (failed.size > 1) " (and others; see the files)" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             when {
                 applying != null -> Working(applying)
                 confirm == ReviewAction.REVERT -> {
@@ -376,6 +389,7 @@ private fun ReviewGroupCard(group: ReviewGroup, busy: Boolean, applying: String?
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        item.failure?.let { Text("Didn't go through: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                     }
                 }
                 if (group.items.size > MAX_ITEMS) Text("And ${group.items.size - MAX_ITEMS} more.", style = MaterialTheme.typography.bodySmall)
@@ -459,6 +473,36 @@ private fun ReviewSettingsCard(state: UiState, viewModel: MainViewModel) {
         }
     }
 }
+
+/** The sync log, newest at the bottom, with a way to send it somewhere (a chat, an email). */
+@Composable
+private fun SyncLogDialog(log: String, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    // The end is what matters; a whole log can be far longer than a dialog can lay out quickly.
+    val shown = log.takeLast(LOG_SHOWN).ifEmpty { "Nothing logged yet." }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Sync log") },
+        text = {
+            val scroll = rememberScrollState()
+            LaunchedEffect(Unit) { scroll.scrollTo(scroll.maxValue) }
+            Text(shown, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, modifier = Modifier.verticalScroll(scroll))
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_SUBJECT, "MediaSync sync log")
+                    .putExtra(Intent.EXTRA_TEXT, log.takeLast(LOG_SHARED))
+                context.startActivity(Intent.createChooser(send, "Share the sync log"))
+            }, enabled = log.isNotEmpty()) { Text("Share") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+/** About the last runs; sharing sends more, within what an intent can carry. */
+private const val LOG_SHOWN = 30_000
+private const val LOG_SHARED = 200_000
 
 /** The first few warnings, and the rest behind a button: a sync can leave dozens. */
 @Composable

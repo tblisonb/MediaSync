@@ -262,6 +262,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         SyncScheduler.checkNow(app)
     }
 
+    /** The sync log, oldest first: what each run did, and why anything failed. */
+    fun syncLog(): String = app.syncLog.read()
+
     /** Shows [kind] as waiting right away; WorkManager's own state takes over once it has the work. */
     private fun request(kind: SyncActivity.Kind) {
         if (working.value != null) return

@@ -3,6 +3,7 @@ package com.tlisonbee.mediasync.desktop
 import com.tlisonbee.mediasync.server.Setup
 import com.tlisonbee.mediasync.server.rename
 import com.tlisonbee.mediasync.server.revision
+import com.tlisonbee.mediasync.sync.Decisions
 import com.tlisonbee.mediasync.sync.Review
 import com.tlisonbee.mediasync.sync.ReviewAction
 import com.tlisonbee.mediasync.tags.AudioTags
@@ -123,6 +124,29 @@ class ReviewTest {
         assertEquals(0, report.downloadedFiles)
         assertEquals(head, world.repo.head())
         assertTrue(again.engine.check().isEmpty)
+    }
+
+    @Test
+    fun anAcceptedChangeThatFailsStaysWaitingAndSaysWhy() = TestWorld().use { world ->
+        val (desktop, laptop) = world.twoPcs()
+        Fixtures.track(desktop.file("in/x.flac"), Fixtures.album("Muse", "Absolution", "Hysteria").single(), variant = 7)
+        desktop.sync()
+        // Something else is already where the new track goes.
+        val target = laptop.file("Muse/Absolution/01 Hysteria.flac")
+        Fixtures.track(target, Fixtures.album("Someone", "Else", "Other").single(), variant = 9)
+        laptop.engine.apply(laptop.engine.check().let { r -> Decisions(undo = r.outgoing.flatMap { g -> g.items.map { it.id } }.toSet()) })
+
+        val review = laptop.engine.check()
+        val group = review.incoming.single()
+        val report = laptop.engine.apply(review.accept(group.key))
+        val item = laptop.engine.review().incoming.single().items.single()
+        assertTrue("already exists" in item.failure!!, item.failure)
+        assertEquals(item.failure, report.failures[item.id])
+
+        Files.delete(target)
+        laptop.engine.apply(laptop.engine.check().accept(group.key))
+        assertTrue(laptop.engine.check().isEmpty, "it went through, and its failure is gone with it")
+        assertTrue(Files.exists(target))
     }
 
     @Test

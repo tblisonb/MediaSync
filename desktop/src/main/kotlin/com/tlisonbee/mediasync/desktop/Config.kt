@@ -14,6 +14,9 @@ class Dirs(val config: Path, val state: Path, val cache: Path, val runtime: Path
     val configFile: Path = config.resolve("desktop.json")
     val token: Path = config.resolve("token")
     val index: Path = state.resolve("index.db")
+
+    /** What each sync, check and apply did, and why anything failed (SyncLog). */
+    val syncLog: Path = state.resolve("sync.log")
     val lock: Path = state.resolve("lock")
     val pictures: Path = cache.resolve("pictures")
     val socket: Path = runtime.resolve("desktop.sock")

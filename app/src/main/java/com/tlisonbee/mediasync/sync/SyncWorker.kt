@@ -127,9 +127,11 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                             val picked = ReviewQueue.takePicked(applicationContext, review.incoming.flatMap { g -> g.items.map { it.id } }.toSet())
                             if (picked.isNotEmpty()) {
                                 val report = engine.apply(Decisions(acceptIncoming = picked))
+                                log.finished("apply: ${picked.size} picked videos", report)
                                 settings.recordSuccess(report.summary(), report.warnings)
                                 review = engine.review()
                             }
+                            log.checked(review)
                             settings.recordCheck()
                             notifyReview(review)
                         }
@@ -137,24 +139,39 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                             val decisions = ReviewQueue.take(applicationContext)
                             if (decisions != null) {
                                 val report = engine.apply(decisions)
+                                log.finished("apply: ${describe(decisions)}", report)
                                 settings.recordSuccess(report.summary(), report.warnings)
                                 afterSync(report, ApiClient(config.serverUrl, token), config)
+                                notifyFailed(report)
+                            } else {
+                                log.note("apply: nothing was queued to apply (the decision was lost or already applied)")
                             }
                             notifyReview(engine.review())
                         }
                         else -> {
                             val report = engine.sync(allowDeletes = inputData.getBoolean(ALLOW_DELETES, false))
+                            log.finished("sync", report)
                             settings.recordSuccess(report.summary(), report.warnings)
                             afterSync(report, ApiClient(config.serverUrl, token), config)
+                            notifyFailed(report)
                         }
                     }
                     Result.success()
                 } catch (e: ApiException) {
+                    log.failed(mode, e)
                     settings.recordError(e.message ?: "The server refused the sync")
                     if (e.status == 401) Result.failure() else Result.retry()
                 } catch (e: IOException) {
-                    settings.recordError("Couldn't reach the server: ${e.message ?: e.javaClass.simpleName}")
+                    log.failed(mode, e)
+                    settings.recordError("Couldn't reach the server: ${SyncEngine.reason(e)}")
                     Result.retry()
+                } catch (e: Exception) {
+                    // Anything else is a bug: said on screen and kept in the log with where it happened,
+                    // instead of the job ending with nothing to show for it.
+                    Log.e(TAG, "$mode failed", e)
+                    log.failed(mode, e)
+                    settings.recordError("The $mode stopped on an error: ${SyncEngine.reason(e)}. The sync log has the details.")
+                    Result.failure()
                 } finally {
                     SyncState.set(null)
                 }
@@ -207,6 +224,38 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
      * Says what waits for approval, once per distinct list; cleared when nothing does. Its Accept
      * all applies the list as notified, not anything that turned up since.
      */
+    private val log get() = applicationContext.app.syncLog
+
+    private fun describe(decisions: Decisions) = listOfNotNull(
+        decisions.acceptIncoming.size.takeIf { it > 0 }?.let { "accept $it from the server" },
+        decisions.acceptOutgoing.size.takeIf { it > 0 }?.let { "accept $it from this phone" },
+        decisions.undo.size.takeIf { it > 0 }?.let { "undo $it" },
+        decisions.revert.takeIf { it.isNotEmpty() }?.let { "revert " + it.joinToString { r -> "r$r" } },
+    ).joinToString(", ").ifEmpty { "nothing" }
+
+    /** Says when changes that were accepted (or a sync tried) didn't go through, with the first reason. */
+    private fun notifyFailed(report: SyncReport) {
+        val context = applicationContext
+        val manager = NotificationManagerCompat.from(context)
+        if (report.failures.isEmpty()) {
+            manager.cancel(ID_FAILED)
+            return
+        }
+        val n = report.failures.size
+        val (first, reason) = report.failures.entries.first()
+        val shown = report.warnings.firstOrNull { it.endsWith(reason) }?.removeSuffix(": $reason") ?: first
+        val notification = NotificationCompat.Builder(context, MediaSyncApp.CHANNEL_ATTENTION)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("$n ${if (n == 1) "change" else "changes"} didn't go through")
+            .setContentText("$shown: $reason")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$shown: $reason" + if (n > 1) "\n…and ${n - 1} more; the Sync tab has each reason" else ""))
+            .setContentIntent(PendingIntent.getActivity(context, ID_FAILED, MainActivity.intent(context), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            .setAutoCancel(true)
+            .build()
+        val allowed = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (allowed) manager.notify(ID_FAILED, notification)
+    }
+
     private fun notifyReview(review: Review) {
         val context = applicationContext
         val index = context.app.index
@@ -295,6 +344,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         private const val ID_ISSUES = 2
         private const val ID_DELETES = 3
         const val ID_REVIEW = 4
+        private const val ID_FAILED = 5
         private const val NOTIFIED_REVIEW = "notifiedReview"
 
         /** Periodic and on-demand syncs never run the engine at the same time. */

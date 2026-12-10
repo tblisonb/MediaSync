@@ -27,7 +27,7 @@ class BlobStore(private val repo: Repository) {
         requireHash(request.hash)
         if (request.size < 0) badRequest("size must be >= 0")
         if (request.name.isBlank() || request.name.length > 255) badRequest("name is required")
-        repo.blob(request.hash)?.let { return UploadResponse(null, it.size, done = true, media = mediaOfBlob(it.hash)) }
+        repo.blob(request.hash)?.let { return UploadResponse(null, it.size, done = true, media = mediaOfBlob(it.hash) ?: readMedia(it.hash, request.name)) }
         return repo.db.tx {
             val existing = repo.db.one(
                 "SELECT id FROM upload WHERE device_id = ? AND hash = ? AND size = ?",
@@ -130,6 +130,21 @@ class BlobStore(private val repo: Repository) {
         }
         locks.remove(upload.id)
         return UploadResponse(null, upload.size, done = true, media = repo.media(media.hex)?.toDto())
+    }
+
+    /**
+     * The media of a blob stored without any (cover art from an early server, say), now that a
+     * device sends the same bytes as a file of its own: read from the stored blob, as an upload
+     * of it would have been. Null when the blob's file is gone.
+     */
+    private fun readMedia(hash: String, name: String): MediaDto? {
+        val file = dir.blob(hash)
+        if (!Files.exists(file)) return null
+        val media = MediaHasher.hash(file, name)
+        repo.db.tx {
+            repo.db.exec("INSERT OR IGNORE INTO media (media_hash, base_blob, format) VALUES (?, ?, ?)", media.hex, hash, formatOf(name))
+        }
+        return repo.media(media.hex)?.toDto()
     }
 
     private fun mediaOfBlob(hash: String): MediaDto? =

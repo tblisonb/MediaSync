@@ -166,6 +166,11 @@ class ReviewPage(private val service: Service) {
         append(group.items.size).append(if (group.items.size == 1) " file" else " files")
         val conflicts = group.items.count { it.conflict }
         if (conflicts > 0) append(" · <span class=\"badge\">").append(conflicts).append(" changed on both sides</span>")
+        val failed = group.failed
+        if (failed.isNotEmpty()) {
+            append("</p><p class=\"error\">").append(failed.size).append(" didn't go through last time: ").append(esc(failed.first().failure!!))
+            if (failed.size > 1) append(" (and others; see the files)")
+        }
         append("</p><form method=\"post\" action=\"act\" class=\"actions\">")
         append("<input type=\"hidden\" name=\"group\" value=\"").append(esc(group.key)).append("\">")
         append("<input type=\"hidden\" name=\"version\" value=\"").append(group.version).append("\">")
@@ -176,6 +181,7 @@ class ReviewPage(private val service: Service) {
         group.items.take(MAX_ROWS).forEach { item ->
             append("<tr><td>").append(esc(item.path)).append("</td><td class=\"muted\">").append(esc(item.detail))
             if (item.conflict) append(" <span class=\"badge\">changed on both sides</span>")
+            item.failure?.let { append("<br><span class=\"error\">Didn't go through: ").append(esc(it)).append("</span>") }
             append("</td></tr>")
         }
         append("</table>")
@@ -228,6 +234,7 @@ class ReviewPage(private val service: Service) {
             button:focus-visible, select:focus, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
             label { display: block; margin: 0 0 12px; } label.check input { margin-right: 8px; }
             .badge { padding: 1px 8px; border-radius: 999px; background: var(--danger); color: var(--bg); font-size: 0.75rem; white-space: nowrap; }
+            .error { color: var(--danger); }
             summary { cursor: pointer; color: var(--accent); margin-top: 4px; }
             .notice p { margin: 0 0 6px; } progress { width: 100%; height: 12px; accent-color: var(--accent); }
             table { border-collapse: collapse; width: 100%; margin-top: 8px; font-size: 0.9rem; }

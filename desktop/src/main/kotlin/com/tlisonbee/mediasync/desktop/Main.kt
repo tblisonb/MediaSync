@@ -14,6 +14,7 @@ import com.tlisonbee.mediasync.sync.FolderConfig
 import com.tlisonbee.mediasync.sync.Preview
 import com.tlisonbee.mediasync.sync.ReviewSettings
 import com.tlisonbee.mediasync.sync.SyncEngine
+import com.tlisonbee.mediasync.sync.SyncLog
 import com.tlisonbee.mediasync.sync.label
 import java.net.InetAddress
 import java.net.URI
@@ -45,6 +46,8 @@ private const val USAGE = """Usage: mediasync-desktop <command>
                          --full compares every file with the server again
   sync [--allow-deletes] Sync everything now, without asking (through the running service, if there is one)
   log [count]            The revision log, newest first
+  sync-log [lines|--all] What this PC's syncs did and why anything failed, newest at the bottom
+                         (the last 100 lines unless given)
   diff <rev>             What one revision changed, field by field
   revert <rev>           Undo a revision (as a new revision)
   open [resolve]         Open the web UI, or its resolve queue, in the browser
@@ -80,6 +83,7 @@ fun main(args: Array<String>) {
             "window" -> window(dirs, args.getOrNull(1))
             "check" -> println(Service.request(dirs, if ("--full" in args) "check --full" else "check") ?: fail("The service isn't running: systemctl --user start mediasync-desktop"))
             "log" -> log(dirs, args.getOrNull(1)?.toIntOrNull() ?: 20)
+            "sync-log" -> syncLog(dirs, if ("--all" in args) null else args.getOrNull(1)?.toIntOrNull() ?: 100)
             "diff" -> diff(dirs, args.getOrNull(1)?.toLongOrNull() ?: usage())
             "revert" -> revert(dirs, args.getOrNull(1)?.toLongOrNull() ?: usage())
             "open" -> withConfig(dirs) { config, _ -> openInBrowser(config.serverUrl + if (args.getOrNull(1) == "resolve") "/resolve" else "/") }
@@ -418,6 +422,18 @@ private fun status(dirs: Dirs) = withConfig(dirs) { config, token ->
     runCatching { ApiClient(config.serverUrl, token).openIssues() }.getOrNull()?.let {
         if (it.isNotEmpty()) println("${it.size} ${if (it.size == 1) "entry waits" else "entries wait"} in the resolve queue: mediasync-desktop open resolve")
     }
+}
+
+/** The last [lines] lines of the sync log (all of it when null), with where it lives. */
+private fun syncLog(dirs: Dirs, lines: Int?) {
+    val text = SyncLog(dirs.syncLog).read()
+    if (text.isEmpty()) {
+        println("Nothing logged yet (${dirs.syncLog}).")
+        return
+    }
+    val all = text.lines().dropLastWhile { it.isEmpty() }
+    (if (lines == null) all else all.takeLast(lines)).forEach(::println)
+    System.err.println("(${dirs.syncLog})")
 }
 
 private fun log(dirs: Dirs, count: Int) = withConfig(dirs) { config, token ->
