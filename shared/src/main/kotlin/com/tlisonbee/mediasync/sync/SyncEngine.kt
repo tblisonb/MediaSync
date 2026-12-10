@@ -1,5 +1,6 @@
 package com.tlisonbee.mediasync.sync
 
+import com.tlisonbee.mediasync.api.ApiJson
 import com.tlisonbee.mediasync.api.AssetDto
 import com.tlisonbee.mediasync.api.AssetKind
 import com.tlisonbee.mediasync.api.DeviceCleanup
@@ -16,6 +17,8 @@ import com.tlisonbee.mediasync.library.TagPolicy
 import com.tlisonbee.mediasync.tags.AudioTags
 import com.tlisonbee.mediasync.tags.Picture
 import java.io.IOException
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.Path
@@ -67,8 +70,20 @@ class SyncReport {
     var unsettled = false
     val warnings = mutableListOf<String>()
 
+    /**
+     * Changes that were tried and didn't go through, by review item id (the local path of a change
+     * made here, the asset of one from the server), with why. Each is a warning too.
+     */
+    val failures = LinkedHashMap<String, String>()
+
     fun warn(message: String) {
         warnings += message
+    }
+
+    /** [id]'s change didn't go through: [shown] (a path) and [reason] go in the warnings too. */
+    fun fail(id: String, shown: String, reason: String) {
+        warn("$shown: $reason")
+        failures[id] = reason
     }
 
     fun summary(): String = buildList {
@@ -122,6 +137,8 @@ class SyncEngine(
             pull(report, allowDeletes)
             push(report)
             clean(report)
+            // Everything was tried: what failed now is all that failed.
+            saveFailures(report.failures)
             index.setState(LAST_SUCCESS, clock().toString())
         } finally {
             if (touched.isNotEmpty()) listener.filesChanged(touched.toList())
@@ -175,6 +192,9 @@ class SyncEngine(
             removals.values.filter { !it.changed }.forEach { removeLocal(it, report) }
             clean(report)
             fetch(report)
+            // What was decided now was tried: its failure replaces the last one, the rest stay.
+            val tried = decisions.acceptIncoming + decisions.acceptOutgoing + decisions.undo
+            saveFailures(failures(index).filterKeys { it !in tried } + report.failures)
             index.setState(LAST_SUCCESS, clock().toString())
         } finally {
             if (touched.isNotEmpty()) listener.filesChanged(touched.toList())
@@ -198,7 +218,7 @@ class SyncEngine(
                     else -> materialize(folderOf(row), base, row, null, report)
                 }
             } catch (e: IOException) {
-                report.warn("$path: ${e.message}")
+                report.fail(path, path, reason(e))
             }
         }
     }
@@ -330,14 +350,18 @@ class SyncEngine(
                 continue
             }
             if (row != null && row.changed && modeOf(row.prefix) != SyncMode.RECEIVE_ONLY) {
-                if (only == null) index.deleteRemote(change.assetId) else report.warn("${row.path} changed here too; accept this device's change to merge the two")
+                if (only == null) {
+                    index.deleteRemote(change.assetId)
+                } else {
+                    report.fail(change.assetId, row.path, "changed here too; accept this device's change to merge the two")
+                }
                 continue
             }
             try {
                 if (asset == null) row?.let { removals[it.path] = it } else applyRemote(asset, report, removals)
                 index.deleteRemote(change.assetId)
             } catch (e: IOException) {
-                report.warn("${asset?.path ?: change.assetId}: ${e.message}")
+                report.fail(change.assetId, asset?.path ?: change.assetId, reason(e))
             }
         }
     }
@@ -658,12 +682,12 @@ class SyncEngine(
         }
 
         // This device has none of the asset's renditions (or the media was replaced): download one.
-        val rendition = pick(asset, folder, row) ?: return report.warn("${asset.path} has no renditions")
+        val rendition = pick(asset, folder, row) ?: throw IOException("the server has no file for it (no renditions)")
         val target = LocalFiles.localPath(folder, asset.path, rendition.format)
         if (row == null || !samePath(folder, target, row.file)) makeRoom(folder, target)
         if (Files.exists(target) && (row == null || !samePath(folder, target, row.file))) {
-            report.warn("$target already exists and isn't MediaSync's, so ${asset.path} wasn't downloaded")
-            return
+            // Thrown, not just said: the change stays waiting instead of passing as done.
+            throw IOException("$target already exists and isn't MediaSync's, so it wasn't downloaded")
         }
         Files.createDirectories(target.parent)
         val tmp = target.resolveSibling(".mediasync-${rendition.blob.take(16)}.${rendition.format}")
@@ -727,7 +751,7 @@ class SyncEngine(
                 try {
                     row to prepare(row, report)
                 } catch (e: IOException) {
-                    report.warn("${row.path}: ${e.message}")
+                    report.fail(row.path, row.path, reason(e))
                     null
                 }
             }
@@ -739,7 +763,7 @@ class SyncEngine(
                 try {
                     applyResult(pair.first, pair.second, result, report)
                 } catch (e: IOException) {
-                    report.warn("${pair.first.path}: ${e.message}")
+                    report.fail(pair.first.path, pair.first.path, reason(e))
                 }
             }
             done += batch.size
@@ -825,7 +849,12 @@ class SyncEngine(
             val sent = report.uploadedBytes - before
             if (sent < row.size) report.skippedBytes += row.size - sent
             val served = result.media?.mediaHash
-            if (served != row.media) throw IOException("the server read this file's media as $served, not ${row.media}")
+            if (served != row.media) {
+                throw IOException(
+                    if (served == null) "the server stored this file but didn't read its contents as media; a newer server fixes this"
+                    else "the server read this file's contents as ${served.take(12)}…, but this device read ${row.media.take(12)}…",
+                )
+            }
         }
         knownMedia += row.media
     }
@@ -953,8 +982,22 @@ class SyncEngine(
         return asset == null || folder.rule().covers(asset.path, asset.kind)
     }
 
+    private fun saveFailures(failures: Map<String, String>) =
+        index.setState(FAILURES, if (failures.isEmpty()) null else ApiJson.encodeToString(failureMap, failures))
+
     companion object {
         const val SINCE = "since"
+
+        /** Changes that didn't go through when last tried, by review item id: JSON {id: reason}. */
+        private const val FAILURES = "failures"
+        private val failureMap = MapSerializer(String.serializer(), String.serializer())
+
+        /** The last failure of each change that didn't go through. */
+        fun failures(index: FileIndex): Map<String, String> =
+            index.state(FAILURES)?.let { runCatching { ApiJson.decodeFromString(failureMap, it) }.getOrNull() }.orEmpty()
+
+        /** An exception's message, or its kind when it has none (a bare NullPointerException). */
+        fun reason(e: Throwable): String = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
         const val LAST_SUCCESS = "lastSuccessAt"
         const val LAST_CHECK = "lastCheckAt"
         private const val CHECK_WARNINGS = "checkWarnings"

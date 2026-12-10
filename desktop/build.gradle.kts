@@ -6,7 +6,7 @@ plugins {
     application
 }
 
-version = "1.3.1"
+version = "1.4.0"
 
 // Runs on any Java 17+ runtime, not just the JDK it was built with.
 java {

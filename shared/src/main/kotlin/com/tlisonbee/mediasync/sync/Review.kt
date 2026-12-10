@@ -21,7 +21,14 @@ data class RevisionInfo(val rev: Long, val deviceName: String, val createdAt: Lo
 data class RemoteChange(val assetId: String, val rev: Long, val asset: AssetDto?, val revision: RevisionInfo? = null)
 
 /** One file in a review, and what would happen to it. [id] is the asset (incoming) or the local path (outgoing). */
-data class ReviewItem(val id: String, val path: String, val detail: String, val conflict: Boolean = false)
+data class ReviewItem(
+    val id: String,
+    val path: String,
+    val detail: String,
+    val conflict: Boolean = false,
+    /** Why this change didn't go through the last time it was accepted; null if it wasn't tried or worked. */
+    val failure: String? = null,
+)
 
 /**
  * Changes that are accepted or rejected together: one server revision, or one kind of local
@@ -30,6 +37,9 @@ data class ReviewItem(val id: String, val path: String, val detail: String, val 
  */
 data class ReviewGroup(val key: String, val incoming: Boolean, val title: String, val subtitle: String?, val items: List<ReviewItem>, val rev: Long? = null) {
     val version: String = digest(items.joinToString("\n") { "${it.id}\t${it.detail}" })
+
+    /** The items that didn't go through when last accepted. */
+    val failed: List<ReviewItem> get() = items.filter { it.failure != null }
 }
 
 /** What waits for approval: changes from the server, and changes made on this device. */
@@ -37,6 +47,9 @@ data class Review(val incoming: List<ReviewGroup>, val outgoing: List<ReviewGrou
     val groups get() = incoming + outgoing
     val isEmpty get() = incoming.isEmpty() && outgoing.isEmpty()
     val incomingCount get() = incoming.sumOf { it.items.size }
+
+    /** Changes that didn't go through when last accepted. */
+    val failed: List<ReviewItem> get() = groups.flatMap { it.failed }
     val outgoingCount get() = outgoing.sumOf { it.items.size }
 
     /** Changes when anything waiting does; a notification is shown again only then. */
@@ -100,12 +113,14 @@ data class Decisions(
 class ReviewBuilder(private val config: ClientConfig, private val index: FileIndex, private val pathKey: (FolderConfig, String) -> String) {
     fun build(warnings: List<String> = emptyList()): Review {
         val rows = index.all()
+        val failures = SyncEngine.failures(index)
         val byAsset = rows.filter { it.assetId != null && it.ignored == null }.associateBy { it.assetId }
         val staged = index.remote()
 
         val incoming = staged.groupBy { if (it.asset == null) null else it.rev }.map { (rev, changes) ->
             val info = changes.firstNotNullOfOrNull { it.revision }
-            val items = changes.mapNotNull { change -> incomingItem(change, byAsset[change.assetId]) }.sortedBy { it.path.lowercase() }
+            val items = changes.mapNotNull { change -> incomingItem(change, byAsset[change.assetId])?.copy(failure = failures[change.assetId]) }
+                .sortedBy { it.path.lowercase() }
             ReviewGroup(
                 key = if (rev == null) "in:left" else "in:r$rev",
                 incoming = true,
@@ -133,7 +148,7 @@ class ReviewBuilder(private val config: ClientConfig, private val index: FileInd
                     incoming = false,
                     title = if (folders.size > 1) "${kind.title}, in $prefix" else kind.title,
                     subtitle = null,
-                    items = list.map { outgoingItem(it, kind, it.assetId in stagedIds) }.sortedBy { it.path.lowercase() },
+                    items = list.map { outgoingItem(it, kind, it.assetId in stagedIds).copy(failure = failures[it.path]) }.sortedBy { it.path.lowercase() },
                 ) to group
             }
             .sortedWith(compareBy({ folders.indexOf(it.second.second) }, { it.second.first.ordinal }))

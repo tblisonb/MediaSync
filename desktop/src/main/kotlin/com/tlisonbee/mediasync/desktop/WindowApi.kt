@@ -62,12 +62,15 @@ data class GroupStatus(
     val rev: Long?,
     val count: Int,
     val conflicts: Int,
+    /** How many didn't go through when last accepted, and the first one's reason. */
+    val failed: Int = 0,
+    val failure: String? = null,
     /** The first [WindowApi.MAX_ITEMS]; [count] says how many there are. */
     val items: List<ItemStatus>,
 )
 
 @Serializable
-data class ItemStatus(val path: String, val detail: String, val conflict: Boolean)
+data class ItemStatus(val path: String, val detail: String, val conflict: Boolean, val failure: String? = null)
 
 @Serializable
 data class SettingsStatus(val ask: Boolean, val minutes: Int, val choices: List<Choice>)
@@ -177,7 +180,9 @@ class WindowApi(private val service: Service) {
                 rev = group.rev.takeIf { group.incoming },
                 count = group.items.size,
                 conflicts = group.items.count { it.conflict },
-                items = group.items.take(MAX_ITEMS).map { ItemStatus(it.path, it.detail, it.conflict) },
+                failed = group.failed.size,
+                failure = group.failed.firstOrNull()?.failure,
+                items = group.items.take(MAX_ITEMS).map { ItemStatus(it.path, it.detail, it.conflict, it.failure) },
             )
         },
     )

@@ -8,6 +8,7 @@ import com.tlisonbee.mediasync.sync.Decisions
 import com.tlisonbee.mediasync.sync.Review
 import com.tlisonbee.mediasync.sync.ReviewSettings
 import com.tlisonbee.mediasync.sync.SyncEngine
+import com.tlisonbee.mediasync.sync.SyncLog
 import com.tlisonbee.mediasync.sync.SyncListener
 import com.tlisonbee.mediasync.sync.SyncStage
 import com.tlisonbee.mediasync.sync.SyncReport
@@ -128,6 +129,7 @@ class Service(
     private val jobs = Channel<Job>(Channel.UNLIMITED)
     private val lastLocalChange = AtomicLong(0)
     private lateinit var index: Index
+    private lateinit var syncLog: SyncLog
     private lateinit var engine: SyncEngine
     lateinit var settings: ReviewSettings
         private set
@@ -228,6 +230,7 @@ class Service(
             return@runBlocking
         }
         index = Index(dirs.index)
+        syncLog = SyncLog(dirs.syncLog)
         settings = ReviewSettings(index)
         api = ApiClient(config.serverUrl, token)
         config = followServerRenames(dirs, config, token, api, index)
@@ -314,18 +317,23 @@ class Service(
                 withContext(Dispatchers.IO) {
                     when (job) {
                         is Job.Sync -> engine.sync(job.allowDeletes).also { report ->
+                            syncLog.finished("sync", report)
                             tracker.succeeded(report)
                             if (report.unsettled) launch { delay(SyncEngine.SETTLE_MS + 2_000); submit(Job.Sync(false)) }
                         }.summary()
-                        is Job.Check -> engine.check(full = job.full).also { tracker.reviewed(it) }.summary("this PC")
+                        is Job.Check -> engine.check(full = job.full).also { syncLog.checked(it); tracker.reviewed(it) }.summary("this PC")
                         is Job.Apply -> engine.apply(job.decisions).also { report ->
+                            syncLog.finished("apply", report)
                             tracker.succeeded(report)
                             tracker.reviewed(engine.review())
                         }.summary()
                     }
                 }
             } catch (e: Exception) {
-                val message = e.message ?: e.javaClass.simpleName
+                val message = SyncEngine.reason(e)
+                syncLog.failed(job.describe(), e)
+                // The stack trace goes to the journal too, for a bug's whereabouts.
+                if (e !is java.io.IOException) e.printStackTrace()
                 tracker.failed(message)
                 "Failed: $message"
             } finally {
@@ -455,6 +463,19 @@ private class Tracker(
         }
         report.warnings.forEach { System.err.println("Warning: $it") }
 
+        // Changes that were tried and didn't go through: said once per distinct set.
+        if (report.failures.isNotEmpty()) {
+            val n = report.failures.size
+            val body = report.warnings.filter { w -> report.failures.values.any { w.endsWith(it) } }.take(3).joinToString("\n") +
+                if (n > 3) "\n…and ${n - 3} more: mediasync-desktop sync-log" else ""
+            if (index.state(NOTIFIED_FAILURES) != body) {
+                notifier.show("failed", "$n ${if (n == 1) "change" else "changes"} didn't go through", body, onClick = { open(Service.WINDOW_STATUS) })
+                index.setState(NOTIFIED_FAILURES, body)
+            }
+        } else {
+            index.setState(NOTIFIED_FAILURES, null)
+        }
+
         // Held-back deletions need a person; say so once per distinct warning.
         report.warnings.filter { "--allow-deletes" in it }.forEach { warning ->
             if (index.state("warned:" + warning.hashCode()) == null) {
@@ -499,6 +520,7 @@ private class Tracker(
 
     companion object {
         const val NOTIFIED_ISSUES = "notifiedIssues"
+        const val NOTIFIED_FAILURES = "notifiedFailures"
         const val NOTIFIED_REVIEW = "notifiedReview"
         const val FAILING_NOTIFIED = "failingNotified"
         val FAILING_AFTER = 12.hours
